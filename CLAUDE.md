@@ -45,6 +45,15 @@ all import it; change shapes there first.
   `(family_id, mode, target)` and extension storage keys
   `channelVerdicts:<mode>`), so schedule flips never re-evaluate anything.
   Editing one mode's criteria clears only that mode's caches.
+- **Daily-cap enforcement is device-side and recomputes the mode locally.**
+  The extension derives week/weekend from `settings.schedule` via
+  `shared/schedule.ts` (one impl, shared with backend `mode.ts`) rather than
+  trusting the cached `policy.activeMode` — a laptop that last synced on the
+  weekend must not enforce the 120-min weekend cap into the week. Verdict-cache
+  keying still uses the server's baked-in mode (`cacheMode`). The daily counter
+  resets at FAMILY-timezone midnight (`localDate`), and a 401 self-unpair now
+  preserves `usage`/`lastBeat` so a transient revoke + managed re-pair can't
+  hand the kid a fresh allowance.
 - **Time limits** (dashboard **Time** tab): family-wide `dailyLimitMinutes` /
   `weekendDailyLimitMinutes` plus `timeWarningMinutes` (kid-facing countdown
   chip when ≤ N minutes remain; null = off). Per-device "more time today"

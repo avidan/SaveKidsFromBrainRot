@@ -16,6 +16,7 @@ import type {
 } from './messages';
 import { fetchVideoData } from './metadata';
 import { ext } from './ext';
+import { activeMode, localDate } from '../../shared/schedule';
 
 interface Config {
   backendUrl: string;
@@ -175,7 +176,13 @@ async function syncPolicy(): Promise<Policy | null> {
     // (server answers 401), so unpair cleanly. Network failures and server
     // errors keep enforcing the last-synced policy instead.
     if (e instanceof Error && e.message === 'backend 401') {
+      // Parent revoked this device → self-unpair. Preserve today's screen-time
+      // counter across the wipe: a transient 401 on a managed Mac re-pairs
+      // itself within an alarm cycle, and without this the kid would be handed
+      // a fresh daily allowance every time that happens.
+      const keep = await ext.storage.local.get(['usage', 'lastBeat']);
       await ext.storage.local.clear();
+      if (Object.keys(keep).length) await ext.storage.local.set(keep);
       return null;
     }
     return get<Policy>('policy'); // offline: keep enforcing the last-synced policy
@@ -369,10 +376,14 @@ async function heartbeat(playing: boolean): Promise<HeartbeatResponse> {
   }
   const policy = await get<Policy>('policy');
   const pausedUntil = policy?.pausedUntil && policy.pausedUntil > Date.now() ? policy.pausedUntil : null;
-  // Window mode drives the limit; cache mode (= 'week' when there are no
-  // weekend criteria) is what content scripts key their filtering on.
-  const windowMode = policy?.activeMode === 'weekend' ? 'weekend' : 'week';
-  const activeMode = cacheMode(policy);
+  // Window mode drives the daily limit. Recompute it on-device from the
+  // schedule rather than trusting policy.activeMode: that field is frozen at
+  // the last successful sync, so a laptop that last synced on the weekend
+  // would otherwise enforce the (looser) weekend cap deep into the week.
+  // Cache mode still follows the server's baked-in mode so verdict-cache keys
+  // stay aligned with what the server cached.
+  const windowMode = policy ? activeMode(policy.settings) : 'week';
+  const activeMode_ = cacheMode(policy);
   // Weekend can carry its own daily limit; null falls back to the week limit.
   const baseLimitMinutes =
     windowMode === 'weekend'
@@ -382,8 +393,13 @@ async function heartbeat(playing: boolean): Promise<HeartbeatResponse> {
   const limitMinutes =
     baseLimitMinutes === null ? null : baseLimitMinutes + (policy?.deviceBonusMinutes ?? 0);
 
-  let usage = (await get<Usage>('usage')) ?? { date: today(), seconds: 0 };
-  if (usage.date !== today()) usage = { date: today(), seconds: 0 }; // midnight reset
+  // Reset the counter at midnight in the FAMILY timezone (matching the
+  // server's bonus/day accounting), not the device's local midnight.
+  const dayKey = policy?.settings.schedule?.timezone
+    ? localDate(policy.settings.schedule.timezone)
+    : today();
+  let usage = (await get<Usage>('usage')) ?? { date: dayKey, seconds: 0 };
+  if (usage.date !== dayKey) usage = { date: dayKey, seconds: 0 }; // midnight reset
 
   // Credit actual elapsed time instead of a fixed 30s: a suspended laptop or
   // a killed service worker can gap heartbeats, and the old fixed increment
@@ -414,7 +430,7 @@ async function heartbeat(playing: boolean): Promise<HeartbeatResponse> {
     const untilBlock = Math.max(0, Math.ceil((blockAt - nowMs) / 1000));
     remainingSeconds = remainingSeconds === null ? untilBlock : Math.min(remainingSeconds, untilBlock);
   }
-  return { remainingSeconds, pausedUntil, activeMode, distractions, quietFiltering, timeWarningMinutes, blockAt };
+  return { remainingSeconds, pausedUntil, activeMode: activeMode_, distractions, quietFiltering, timeWarningMinutes, blockAt };
 }
 
 // ---------- pairing ----------
