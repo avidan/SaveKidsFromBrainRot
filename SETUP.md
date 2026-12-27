@@ -101,6 +101,9 @@ in your dashboard. Your kid's YouTube starts filtering immediately.
 - **Email notifications**: create a [Resend](https://resend.com) account, then
   `cd backend && npx wrangler secret put RESEND_API_KEY` and set `NOTIFY_FROM`
   in `backend/wrangler.toml`.
+- **Filter every website**: dashboard → **Websites** → start with **Watch first**,
+  look at the verdicts under **Activity** for a few days, pin what the AI got
+  wrong, then switch to **Block**. Needs extension 0.4.0 or newer in Chrome.
 - **Custom domain**: in the Cloudflare dashboard, add a custom domain to the
   `skfbr-backend` Worker (Workers & Pages → skfbr-backend → Settings → Domains).
 - **Talk to it from Claude**: dashboard → **API** tab → create a key, then add

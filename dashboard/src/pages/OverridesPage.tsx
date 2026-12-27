@@ -14,13 +14,14 @@ import {
 } from '@mantine/core';
 import { IconAlertCircle, IconPin, IconSearch } from '@tabler/icons-react';
 import { useEffect, useMemo, useState } from 'react';
-import type { Override } from '../../../shared/types';
+import type { Override, OverrideKind } from '../../../shared/types';
+import { parseSiteInput } from '../../../shared/web';
 import { api } from '../api';
 
 export default function OverridesPage() {
   const [overrides, setOverrides] = useState<Override[]>([]);
   const [loading, setLoading] = useState(true);
-  const [kind, setKind] = useState<'channel' | 'video'>('channel');
+  const [kind, setKind] = useState<OverrideKind>('channel');
   const [targetId, setTargetId] = useState('');
   const [decision, setDecision] = useState<'allow' | 'block'>('allow');
   const [error, setError] = useState('');
@@ -62,8 +63,9 @@ export default function OverridesPage() {
     const handle = id.match(/youtube\.com\/(@[\w.-]+)/);
     if (kind === 'video' && video) id = video[1];
     if (kind === 'channel' && handle) id = handle[1];
+    if (kind === 'site') id = parseSiteInput(id) ?? '';
     if (!id) {
-      setError('Enter a channel handle (@name), video ID, or URL');
+      setError(kind === 'site' ? 'Enter a website address like example.com' : 'Enter a channel handle (@name), video ID, or URL');
       return;
     }
     try {
@@ -88,7 +90,8 @@ export default function OverridesPage() {
           <Text size="sm" c="dimmed">
             These always win over the AI, in both rule modes. Channel handles look like{' '}
             <b>@veritasium</b>; video IDs are the 11 characters after <b>watch?v=</b> (URLs work
-            too).
+            too). A website like <b>example.com</b> covers its subdomains, and counts while the
+            website filter is on.
           </Text>
         </div>
         <Grid gutter="sm" align="flex-end">
@@ -98,9 +101,10 @@ export default function OverridesPage() {
               data={[
                 { value: 'channel', label: 'Channel' },
                 { value: 'video', label: 'Video' },
+                { value: 'site', label: 'Website' },
               ]}
               value={kind}
-              onChange={(v) => v && setKind(v as 'channel' | 'video')}
+              onChange={(v) => v && setKind(v as OverrideKind)}
               allowDeselect={false}
             />
           </Grid.Col>
@@ -118,10 +122,10 @@ export default function OverridesPage() {
           </Grid.Col>
           <Grid.Col span={{ base: 12, sm: 5 }}>
             <TextInput
-              label="Channel / video"
+              label={kind === 'site' ? 'Website' : 'Channel / video'}
               value={targetId}
               onChange={(e) => setTargetId(e.currentTarget.value)}
-              placeholder="@veritasium, dQw4w9WgXcQ, or a URL"
+              placeholder={kind === 'site' ? 'example.com' : '@veritasium, dQw4w9WgXcQ, or a URL'}
             />
           </Grid.Col>
           <Grid.Col span={{ base: 12, sm: 2 }}>
@@ -152,6 +156,7 @@ export default function OverridesPage() {
               { value: 'all', label: 'All types' },
               { value: 'channel', label: 'Channels' },
               { value: 'video', label: 'Videos' },
+              { value: 'site', label: 'Websites' },
             ]}
             value={filterKind}
             onChange={(v) => v && setFilterKind(v)}
@@ -208,7 +213,7 @@ export default function OverridesPage() {
                 </Badge>
               </Group>
               <Text size="xs" c="dimmed">
-                {o.kind}
+                {o.kind === 'site' ? 'website' : o.kind}
                 {o.note ? ` · ${o.note}` : ''} · {new Date(o.createdAt).toLocaleDateString()}
               </Text>
             </Stack>

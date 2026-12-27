@@ -150,8 +150,126 @@ export const MODEL_CHOICES: Array<{ id: string; label: string }> = [
   { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5 — fastest and cheapest' },
 ];
 
+// ---- Websites (everything that isn't YouTube) ----
+
+/**
+ * What the website filter does with a site it meets:
+ *  - off:     nothing (visits are still reported, as before)
+ *  - monitor: every site opens; the AI judges it in the background so the
+ *             parent can see what WOULD be blocked. Pinned blocks still apply.
+ *  - block:   a new site is held until it passes; blocked/unsure sites don't open
+ *  - pinned:  only sites the parent pinned as allowed open. No AI involved.
+ */
+export type WebFilterMode = 'off' | 'monitor' | 'block' | 'pinned';
+
+/** A recurring stretch of the week when the browser is closed. */
+export interface DowntimeWindow {
+  id: string;
+  label: string; // "Bedtime", "Homework"
+  /** Days the window STARTS on: 0=Sunday … 6=Saturday. */
+  days: number[];
+  start: string; // "HH:MM", family timezone
+  end: string; // "HH:MM"; at or before `start` means it runs past midnight
+  /** Sites pinned as allowed keep working (homework time vs. lights out). */
+  allowPinned: boolean;
+}
+
+export interface SiteTimeLimit {
+  site: string; // site key, see shared/web.ts
+  minutes: number; // per device, per day
+}
+
+/**
+ * Stored in its own table (web_policies), NOT in policies.settings_json: the
+ * dashboard's older pages save the whole Settings object they loaded, so a tab
+ * left open across an upgrade would silently reset anything added there.
+ */
+export interface WebSettings {
+  mode: WebFilterMode;
+  /** Plain-language rules for websites. Separate from the YouTube criteria. */
+  criteria: string;
+  /** Model for site checks; null = the same model YouTube uses. */
+  model: string | null;
+  /** Re-check a site after this many days. */
+  verdictTtlDays: number;
+  /** Ceiling on AI site checks per day for the whole family (cost guard). */
+  maxNewChecksPerDay: number;
+  /** Force strict SafeSearch on Google, Bing, DuckDuckGo and Yahoo. */
+  safeSearch: boolean;
+  /** Total browsing per device per day, YouTube included; null = no limit. */
+  dailyLimitMinutes: number | null;
+  /** Separate total while weekend rules are active; null = same as dailyLimitMinutes. */
+  weekendDailyLimitMinutes: number | null;
+  siteLimits: SiteTimeLimit[];
+  downtime: DowntimeWindow[];
+  /** "Block today" / "Wind down" on the Time tab closes every site, not just YouTube. */
+  deviceBlockCoversWeb: boolean;
+}
+
+/** Everything off: deploying this changes nothing until a parent opts in. */
+export const DEFAULT_WEB_SETTINGS: WebSettings = {
+  mode: 'off',
+  criteria: '',
+  model: null,
+  verdictTtlDays: 60,
+  maxNewChecksPerDay: 200,
+  safeSearch: false,
+  dailyLimitMinutes: null,
+  weekendDailyLimitMinutes: null,
+  siteLimits: [],
+  downtime: [],
+  deviceBlockCoversWeb: false,
+};
+
+export interface WebPolicy {
+  settings: WebSettings;
+  /** Epoch ms until which every website is paused, or null. */
+  pausedUntil: number | null;
+  /** Changes when the website rules text changes; device verdict caches key on it. */
+  rulesUpdatedAt: number;
+}
+
+export type SiteCategory =
+  | 'education'
+  | 'reference'
+  | 'news'
+  | 'kids'
+  | 'games'
+  | 'video'
+  | 'social'
+  | 'chat'
+  | 'ai_chat'
+  | 'music'
+  | 'sports'
+  | 'shopping'
+  | 'creative'
+  | 'technology'
+  | 'utility'
+  | 'adult'
+  | 'gambling'
+  | 'violence'
+  | 'substances'
+  | 'proxy'
+  | 'piracy'
+  | 'other';
+
+export interface SiteVerdict extends Verdict {
+  category: SiteCategory;
+}
+
+export interface EvaluateSiteRequest {
+  site: string; // site key or hostname — never a full page address
+}
+export interface EvaluateSiteResponse {
+  site: string;
+  verdict: SiteVerdict;
+  rulesUpdatedAt: number;
+}
+
+export type OverrideKind = 'channel' | 'video' | 'site';
+
 export interface Override {
-  kind: 'channel' | 'video';
+  kind: OverrideKind;
   targetId: string;
   decision: 'allow' | 'block';
   note?: string;
@@ -181,6 +299,8 @@ export interface Policy {
    * in the past = blocked now; null/absent = no block.
    */
   deviceBlockAt?: number | null;
+  /** Website controls. Absent when talking to a server from before they existed. */
+  web?: WebPolicy;
 }
 
 // ---- Device API payloads ----
@@ -209,7 +329,13 @@ export interface EvaluateVideoResponse {
   verdict: Verdict;
 }
 
-export type EventType = 'watched' | 'blocked' | 'request_access' | 'time_used' | 'site_visit';
+export type EventType =
+  | 'watched'
+  | 'blocked'
+  | 'request_access'
+  | 'time_used'
+  | 'site_visit'
+  | 'site_time'; // seconds spent on a site since the last report (detail.seconds)
 export interface EventInput {
   type: EventType;
   targetKind?: 'channel' | 'video' | 'site';
@@ -222,7 +348,7 @@ export interface EventInput {
 
 export interface ReviewItem {
   id: number;
-  kind: 'channel' | 'video';
+  kind: OverrideKind;
   targetId: string;
   title: string;
   reason: string;
@@ -270,10 +396,23 @@ export interface AiKeyStatus {
 
 /** One row of the sites-visited report (GET /dashboard/sites). */
 export interface SiteVisitEntry {
-  host: string;
+  host: string; // site key: subdomains of one site are one row
   visits: number;
+  seconds: number; // time spent, once website controls are in use (else 0)
   lastAt: number; // epoch ms of the most recent report
   deviceNames: string; // comma-separated device names that visited
+  /** The AI's (or parent's) call on this site, when there is one. */
+  decision?: Decision;
+  reason?: string;
+  category?: SiteCategory;
+  pinned?: boolean; // the decision is a parent pin
+}
+
+/** GET /dashboard/web */
+export interface WebDashboardResponse {
+  web: WebPolicy;
+  /** Browsing time so far today, per device. */
+  today: ScreenTimeEntry[];
 }
 
 export interface ScreenTimeEntry {
@@ -288,14 +427,15 @@ export interface ExportBundle {
   weekendCriteria?: string;
   settings: Settings;
   overrides: Override[];
+  web?: WebSettings; // absent in backups made before website controls
 }
 
 export interface TestRequest {
-  url: string; // a YouTube video or channel URL
+  url: string; // a YouTube video or channel URL, or any website
 }
 export interface TestResponse {
-  kind: 'channel' | 'video';
-  extracted: ChannelMeta | VideoMeta;
+  kind: OverrideKind;
+  extracted: ChannelMeta | VideoMeta | { site: string; title: string };
   verdict: Verdict;
   /** Which criteria set the test was judged against. */
   mode?: CriteriaMode;

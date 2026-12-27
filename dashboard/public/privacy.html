@@ -15,10 +15,10 @@
 </head>
 <body>
 <h1>🛡️ SaveKidsFromBrainRot — Privacy Policy</h1>
-<p class="updated">Last updated: August 2026</p>
+<p class="updated">Last updated: December 2026</p>
 
 <p>SaveKidsFromBrainRot is an open-source, <b>self-hosted</b> parental-control
-system for YouTube. Each family runs its own server; there is no central
+system for YouTube and, when a parent turns it on, other websites. Each family runs its own server; there is no central
 service and no company collecting your data. This policy describes what the
 browser extension does with data on the devices where a parent installs it.</p>
 
@@ -28,7 +28,10 @@ browser extension does with data on the devices where a parent installs it.</p>
 videos watched, videos blocked, "ask my grown-up" requests, and time spent
 watching. Separately, it records <b>which websites the device visits</b> —
 the site name only (for example <code>roblox.com</code>) with a visit count,
-never the full page address, page content, searches, or anything typed. It
+never the full page address, page content, searches, or anything typed. (On
+Google Sites, where every page belongs to someone else, the name includes which
+published site it is.) When a parent turns on website controls, it also records
+<b>how long</b> each site is in use and which sites were held back. It
 does not capture keystrokes, passwords, or form input, and does not access
 the camera or microphone.</p>
 
@@ -46,6 +49,10 @@ the family's own API key, subject to
 <a href="https://www.anthropic.com/legal/privacy">Anthropic's privacy policy</a>.
 No information about the child (name, account, identity) is included in these
 requests.</p>
+<p>When the website filter is on, the family's server also sends the <b>name of a
+new website</b>, with text the server itself read from that site's public front
+page, to the same API. The address of the page the child was opening, and
+anything on it, is not sent.</p>
 
 <h2>What is never done with your data</h2>
 <ul>

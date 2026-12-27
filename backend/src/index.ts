@@ -8,10 +8,13 @@ import type {
   ExportBundle,
   EvaluateChannelsRequest,
   EvaluateChannelsResponse,
+  EvaluateSiteRequest,
+  EvaluateSiteResponse,
   EvaluateVideoRequest,
   EvaluateVideoResponse,
   EventInput,
   Override,
+  OverrideKind,
   PairRequest,
   PairResponse,
   Policy,
@@ -21,6 +24,9 @@ import type {
   TestResponse,
   Verdict,
   VideoMeta,
+  WebDashboardResponse,
+  WebPolicy,
+  WebSettings,
 } from '../../shared/types';
 import { DEFAULT_SETTINGS } from '../../shared/types';
 import {
@@ -39,6 +45,7 @@ import { handleMcpRequest } from './mcp';
 import { activeMode, criteriaFor, effectiveMode, localDate } from './mode';
 import { notifyParent, sendDirect, shouldNotify } from './notify';
 import * as service from './service';
+import * as web from './web';
 import { fetchChannelMetaServer, fetchVideoMetaServer, parseYouTubeUrl } from './yt';
 
 const app = new Hono<AppContext>();
@@ -46,6 +53,7 @@ const app = new Hono<AppContext>();
 app.use('*', cors({ origin: '*', allowHeaders: ['Authorization', 'Content-Type'] }));
 
 app.onError((err, c) => {
+  if (err instanceof web.WebSettingsError) return c.json({ error: err.message }, 400);
   console.error(`unhandled error on ${c.req.method} ${c.req.path}: ${err.stack ?? err.message}`);
   return c.json({ error: 'Internal error' }, 500);
 });
@@ -57,6 +65,7 @@ app.onError((err, c) => {
 let schemaChecked = false;
 let rateLimitTableEnsured = false;
 let bonusColumnsEnsured = false;
+let webTablesEnsured = false;
 app.use('*', async (c, next) => {
   if (!schemaChecked) {
     try {
@@ -112,6 +121,14 @@ app.use('*', async (c, next) => {
       /* column already exists */
     }
     bonusColumnsEnsured = true;
+  }
+  if (!webTablesEnsured) {
+    try {
+      await web.ensureWebTables(c.env.DB);
+      webTablesEnsured = true;
+    } catch {
+      /* non-fatal; retried on the next request */
+    }
   }
   await next();
 });
@@ -203,10 +220,21 @@ async function loadPolicy(db: D1Database, familyId: string): Promise<Policy> {
   };
 }
 
+/** Daily budget for AI site checks, counted per family. */
+function siteCheckBudget(db: D1Database, familyId: string): (limit: number) => Promise<boolean> {
+  return (limit) => rateLimit(db, `site-check:${familyId}`, limit, 24 * 60 * 60 * 1000);
+}
+
+/** The family policy with its website controls attached. */
+async function loadPolicyWithWeb(env: AppContext['Bindings'], familyId: string): Promise<Policy & { web: WebPolicy }> {
+  const [policy, webPolicy] = await Promise.all([loadPolicy(env.DB, familyId), web.loadWeb(env, familyId)]);
+  return { ...policy, web: webPolicy };
+}
+
 async function addReviewItem(
   db: D1Database,
   familyId: string,
-  kind: 'channel' | 'video',
+  kind: OverrideKind,
   targetId: string,
   title: string,
   reason: string,
@@ -442,7 +470,7 @@ function liveBlockAt(blockAt: number | null | undefined, timezone: string): numb
 }
 
 app.get('/policy', async (c) => {
-  const policy = await loadPolicy(c.env.DB, c.get('familyId'));
+  const policy = await loadPolicyWithWeb(c.env, c.get('familyId'));
   // Per-device "more time" bonus rides along on the family policy — this
   // route is device-authed, so the response can carry device-scoped data.
   const row = await c.env.DB.prepare('SELECT bonus_minutes, bonus_date, block_at FROM devices WHERE id = ?')
@@ -656,6 +684,46 @@ app.post('/evaluate/video', async (c) => {
   return c.json({ verdict } satisfies EvaluateVideoResponse);
 });
 
+// ---------- device: website evaluation ----------
+// The device sends the site only, never the page address.
+
+app.post('/evaluate/site', async (c) => {
+  const familyId = c.get('familyId');
+  const { site } = await c.req.json<EvaluateSiteRequest>();
+  const policy = await loadPolicyWithWeb(c.env, familyId);
+  const check = await web.checkSite(
+    c.env,
+    familyId,
+    policy,
+    String(site ?? ''),
+    siteCheckBudget(c.env.DB, familyId),
+  );
+  if (!check) return c.json({ error: 'site required' }, 400);
+  // Only an unanswered question needs the parent; clear blocks show up on the
+  // Activity tab, and the kid can always ask. Monitor mode queues nothing.
+  if (check.fresh && check.verdict.decision === 'unsure' && policy.web.settings.mode === 'block') {
+    const inserted = await addReviewItem(
+      c.env.DB,
+      familyId,
+      'site',
+      check.site,
+      check.site,
+      check.verdict.reason,
+      'ai_unsure',
+    );
+    if (inserted && shouldNotify(policy.settings, 'ai_flag')) {
+      c.executionCtx.waitUntil(
+        notifyParent(c.env, policy.settings, 'AI needs your review', `Website ${check.site}: ${check.verdict.reason}`),
+      );
+    }
+  }
+  return c.json({
+    site: check.site,
+    verdict: check.verdict,
+    rulesUpdatedAt: policy.web.rulesUpdatedAt,
+  } satisfies EvaluateSiteResponse);
+});
+
 // ---------- device: events ----------
 
 app.post('/events', async (c) => {
@@ -669,14 +737,14 @@ app.post('/events', async (c) => {
     )
       .bind(familyId, deviceId, e.type, e.targetKind ?? null, e.targetId ?? null, e.title ?? null, JSON.stringify(e.detail ?? {}), now())
       .run();
-    if (e.type === 'request_access' && (e.targetKind === 'channel' || e.targetKind === 'video') && e.targetId) {
+    if (e.type === 'request_access' && e.targetKind && e.targetId) {
       const inserted = await addReviewItem(
         c.env.DB,
         familyId,
         e.targetKind,
         e.targetId,
         e.title ?? e.targetId,
-        'Your kid asked to watch this',
+        e.targetKind === 'site' ? 'Your kid asked to open this site' : 'Your kid asked to watch this',
         'kid_request',
       );
       if (inserted) {
@@ -686,7 +754,7 @@ app.post('/events', async (c) => {
             notifyParent(
               c.env,
               policy.settings,
-              '🙋 Your kid wants to watch something',
+              e.targetKind === 'site' ? '🙋 Your kid wants to open a website' : '🙋 Your kid wants to watch something',
               `"${e.title ?? e.targetId}" — open the dashboard to allow or block it.`,
             ),
           );
@@ -752,6 +820,30 @@ app.delete('/dashboard/pause', async (c) => {
   return c.json({ pausedUntil: null });
 });
 
+// ---------- dashboard: website controls ----------
+
+app.get('/dashboard/web', async (c) => {
+  const policy = await loadPolicyWithWeb(c.env, c.get('familyId'));
+  const today = await web.webTimeToday(c.env, c.get('familyId'), policy.settings.schedule.timezone);
+  return c.json({ web: policy.web, today } satisfies WebDashboardResponse);
+});
+
+app.put('/dashboard/web', async (c) => {
+  const patch = await c.req.json<Partial<WebSettings>>();
+  return c.json(await web.updateWeb(c.env, c.get('familyId'), patch));
+});
+
+app.post('/dashboard/web/pause', async (c) => {
+  const { minutes } = await c.req.json<{ minutes: number }>();
+  if (!Number.isFinite(minutes) || minutes <= 0) return c.json({ error: 'minutes (> 0) required' }, 400);
+  return c.json({ pausedUntil: await web.setWebPause(c.env, c.get('familyId'), minutes) });
+});
+
+app.delete('/dashboard/web/pause', async (c) => {
+  await web.setWebPause(c.env, c.get('familyId'), null);
+  return c.json({ pausedUntil: null });
+});
+
 // ---------- dashboard: Anthropic API key (one-click-deploy path) ----------
 // A wrangler secret, when set, always wins over the dashboard-stored key.
 
@@ -797,26 +889,25 @@ app.get('/dashboard/overrides', async (c) => {
 
 app.post('/dashboard/overrides', async (c) => {
   const familyId = c.get('familyId');
-  const o = await c.req.json<{ kind: 'channel' | 'video'; targetId: string; decision: 'allow' | 'block'; note?: string }>();
-  if (!o.targetId || !['channel', 'video'].includes(o.kind) || !['allow', 'block'].includes(o.decision)) {
+  const o = await c.req.json<{ kind: OverrideKind; targetId: string; decision: 'allow' | 'block'; note?: string }>();
+  if (!o.targetId || !['channel', 'video', 'site'].includes(o.kind) || !['allow', 'block'].includes(o.decision)) {
     return c.json({ error: 'kind, targetId, decision required' }, 400);
   }
-  await c.env.DB.prepare(
-    `INSERT INTO overrides (family_id, kind, target_id, decision, note, created_at) VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT (family_id, kind, target_id) DO UPDATE SET decision = excluded.decision, note = excluded.note, created_at = excluded.created_at`,
-  )
-    .bind(familyId, o.kind, o.targetId, o.decision, o.note ?? null, now())
-    .run();
-  await c.env.DB.prepare('UPDATE policies SET updated_at = ? WHERE family_id = ?').bind(now(), familyId).run();
+  await service.addOverride(c.env, familyId, o.kind, o.targetId, o.decision, o.note);
   return c.json({ ok: true });
 });
 
 app.delete('/dashboard/overrides/:kind/:targetId', async (c) => {
   const familyId = c.get('familyId');
+  const kind = c.req.param('kind');
   await c.env.DB.prepare('DELETE FROM overrides WHERE family_id = ? AND kind = ? AND target_id = ?')
-    .bind(familyId, c.req.param('kind'), decodeURIComponent(c.req.param('targetId')))
+    .bind(familyId, kind, decodeURIComponent(c.req.param('targetId')))
     .run();
-  await c.env.DB.prepare('UPDATE policies SET updated_at = ? WHERE family_id = ?').bind(now(), familyId).run();
+  // Site pins are checked live on the device; only YouTube pins are baked into
+  // cached verdicts that need flushing.
+  if (kind !== 'site') {
+    await c.env.DB.prepare('UPDATE policies SET updated_at = ? WHERE family_id = ?').bind(now(), familyId).run();
+  }
   return c.json({ ok: true });
 });
 
@@ -964,13 +1055,14 @@ app.post('/dashboard/review/:id', async (c) => {
   if (!item) return c.json({ error: 'Not found' }, 404);
 
   if (action === 'allow' || action === 'block') {
-    await c.env.DB.prepare(
-      `INSERT INTO overrides (family_id, kind, target_id, decision, note, created_at) VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT (family_id, kind, target_id) DO UPDATE SET decision = excluded.decision, note = excluded.note, created_at = excluded.created_at`,
-    )
-      .bind(familyId, item.kind, item.target_id, action, 'Decided from review queue', now())
-      .run();
-    await c.env.DB.prepare('UPDATE policies SET updated_at = ? WHERE family_id = ?').bind(now(), familyId).run();
+    await service.addOverride(
+      c.env,
+      familyId,
+      item.kind as OverrideKind,
+      item.target_id,
+      action,
+      'Decided from review queue',
+    );
   }
   await c.env.DB.prepare("UPDATE review_items SET status = 'resolved' WHERE id = ?").bind(id).run();
   return c.json({ ok: true });
@@ -983,7 +1075,7 @@ app.get('/dashboard/activity', async (c) => {
   const rows = await c.env.DB.prepare(
     `SELECT e.id, d.name AS device_name, e.type, e.target_kind, e.target_id, e.title, e.detail_json, e.created_at
      FROM events e JOIN devices d ON d.id = e.device_id
-     WHERE e.family_id = ? ORDER BY e.created_at DESC LIMIT ?`,
+     WHERE e.family_id = ? AND e.type != 'site_time' ORDER BY e.created_at DESC LIMIT ?`,
   )
     .bind(c.get('familyId'), limit)
     .all<{ id: number; device_name: string; type: string; target_kind: string | null; target_id: string | null; title: string | null; detail_json: string | null; created_at: number }>();
@@ -1011,7 +1103,7 @@ app.get('/dashboard/activity', async (c) => {
 // ---------- dashboard: export / import ----------
 
 app.get('/dashboard/export', async (c) => {
-  const policy = await loadPolicy(c.env.DB, c.get('familyId'));
+  const policy = await loadPolicyWithWeb(c.env, c.get('familyId'));
   const bundle: ExportBundle = {
     version: 1,
     exportedAt: now(),
@@ -1019,6 +1111,7 @@ app.get('/dashboard/export', async (c) => {
     weekendCriteria: policy.weekendCriteria,
     settings: policy.settings,
     overrides: policy.overrides,
+    web: policy.web.settings,
   };
   return c.json(bundle);
 });
@@ -1051,12 +1144,14 @@ app.post('/dashboard/import', async (c) => {
     db.prepare('DELETE FROM video_verdicts WHERE family_id = ?').bind(familyId),
   ]);
   for (const o of bundle.overrides) {
-    if (!o.targetId || !['channel', 'video'].includes(o.kind) || !['allow', 'block'].includes(o.decision)) continue;
+    if (!o.targetId || !['channel', 'video', 'site'].includes(o.kind) || !['allow', 'block'].includes(o.decision)) continue;
     await db
       .prepare('INSERT OR REPLACE INTO overrides (family_id, kind, target_id, decision, note, created_at) VALUES (?, ?, ?, ?, ?, ?)')
       .bind(familyId, o.kind, o.targetId, o.decision, o.note ?? null, o.createdAt ?? now())
       .run();
   }
+  // Backups from before website controls leave the current ones alone.
+  if (bundle.web) await web.updateWeb(c.env, familyId, bundle.web);
   return c.json(await loadPolicy(db, familyId));
 });
 
@@ -1066,7 +1161,10 @@ app.post('/dashboard/test', async (c) => {
   const familyId = c.get('familyId');
   const { url } = await c.req.json<TestRequest>();
   const parsed = parseYouTubeUrl(url ?? '');
-  if (!parsed) return c.json({ error: 'Not a recognizable YouTube video or channel URL' }, 400);
+  if (!parsed) {
+    const result = await service.testSite(c.env, familyId, url ?? '', siteCheckBudget(c.env.DB, familyId));
+    return 'error' in result ? c.json(result, 400) : c.json(result);
+  }
 
   const policy = await loadPolicy(c.env.DB, familyId);
   const mode = effectiveMode(policy);
@@ -1163,8 +1261,8 @@ app.post('/api/v1/review/:id', async (c) => {
   return ok ? c.json({ ok: true }) : c.json({ error: 'Not found' }, 404);
 });
 app.post('/api/v1/overrides', async (c) => {
-  const o = await c.req.json<{ kind: 'channel' | 'video'; targetId: string; decision: 'allow' | 'block'; note?: string }>();
-  if (!o.targetId || !['channel', 'video'].includes(o.kind) || !['allow', 'block'].includes(o.decision)) {
+  const o = await c.req.json<{ kind: OverrideKind; targetId: string; decision: 'allow' | 'block'; note?: string }>();
+  if (!o.targetId || !['channel', 'video', 'site'].includes(o.kind) || !['allow', 'block'].includes(o.decision)) {
     return c.json({ error: 'kind, targetId, decision required' }, 400);
   }
   await service.addOverride(c.env, c.get('familyId'), o.kind, o.targetId, o.decision, o.note);
@@ -1178,10 +1276,23 @@ app.get('/api/v1/sites', async (c) => {
   const days = Number(c.req.query('days') ?? 7);
   return c.json({ sites: await service.sitesReport(c.env, c.get('familyId'), Number.isFinite(days) ? days : 7) });
 });
+app.get('/api/v1/web', async (c) => c.json(await web.loadWeb(c.env, c.get('familyId'))));
+app.patch('/api/v1/web', async (c) =>
+  c.json(await web.updateWeb(c.env, c.get('familyId'), await c.req.json<Partial<WebSettings>>())),
+);
+app.post('/api/v1/web/pause', async (c) => {
+  const { minutes } = await c.req.json<{ minutes: number }>();
+  if (!Number.isFinite(minutes) || minutes <= 0) return c.json({ error: 'minutes (> 0) required' }, 400);
+  return c.json({ pausedUntil: await web.setWebPause(c.env, c.get('familyId'), minutes) });
+});
+app.delete('/api/v1/web/pause', async (c) =>
+  c.json({ pausedUntil: await web.setWebPause(c.env, c.get('familyId'), null) }),
+);
 app.get('/api/v1/devices', async (c) => c.json({ devices: await service.listDevices(c.env, c.get('familyId')) }));
 app.post('/api/v1/test', async (c) => {
   const { url } = await c.req.json<{ url: string }>();
-  const result = await service.testUrl(c.env, c.get('familyId'), url);
+  const familyId = c.get('familyId');
+  const result = await service.testUrl(c.env, familyId, url, siteCheckBudget(c.env.DB, familyId));
   return 'error' in result ? c.json(result, 400) : c.json(result);
 });
 
@@ -1191,7 +1302,7 @@ app.post('/api/v1/test', async (c) => {
 app.all('/mcp', async (c) => {
   const familyId = await familyFromApiKey(c, bearer(c.req.header('Authorization')));
   if (!familyId) return c.json({ error: 'Invalid or missing API key' }, 401);
-  return handleMcpRequest(c.env, familyId, c.req.raw);
+  return handleMcpRequest(c.env, familyId, c.req.raw, siteCheckBudget(c.env.DB, familyId));
 });
 // NOTE: putting the API key in the URL path is a deliberate trade-off —
 // claude.ai custom connectors require a bare URL with no way to attach a
@@ -1202,7 +1313,7 @@ app.all('/mcp', async (c) => {
 app.all('/mcp/:key', async (c) => {
   const familyId = await familyFromApiKey(c, c.req.param('key'));
   if (!familyId) return c.json({ error: 'Invalid API key' }, 401);
-  return handleMcpRequest(c.env, familyId, c.req.raw);
+  return handleMcpRequest(c.env, familyId, c.req.raw, siteCheckBudget(c.env.DB, familyId));
 });
 
 // With [assets] configured, / is served by the dashboard's index.html and this

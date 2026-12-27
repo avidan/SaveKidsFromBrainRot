@@ -24,6 +24,11 @@ async function main(): Promise<void> {
     const mins = Math.ceil(state.remainingSeconds / 60);
     timerEl.innerHTML = `<span class="big">⏳ ${mins} min</span> left today`;
   }
+  if (state.webRemainingSeconds !== null) {
+    const row = document.createElement('div');
+    row.textContent = `All websites: ${Math.ceil(state.webRemainingSeconds / 60)} min left today`;
+    timerEl.append(row);
+  }
 }
 
 void main();

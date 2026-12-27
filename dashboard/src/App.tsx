@@ -23,6 +23,7 @@ import {
   IconPlayerPlay,
   IconShieldCheck,
   IconSparkles,
+  IconWorld,
 } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
 import { api, getToken, setToken } from './api';
@@ -36,6 +37,7 @@ import Onboarding from './pages/Onboarding';
 import OverridesPage from './pages/OverridesPage';
 import ReviewPage from './pages/ReviewPage';
 import TimePage from './pages/TimePage';
+import WebPage from './pages/WebPage';
 
 const PAUSE_CHOICES = [
   { label: '15 minutes', value: '15' },
@@ -52,9 +54,12 @@ function minutesUntilMidnight(): number {
   return Math.max(1, Math.ceil((midnight.getTime() - Date.now()) / 60_000));
 }
 
-/** Big red switch: pause all YouTube viewing on every device for a while. */
+type PauseScope = 'youtube' | 'web';
+
+/** Big red switch: pause YouTube, or every website, on every device for a while. */
 function PauseControl() {
-  const [pausedUntil, setPausedUntil] = useState<number | null>(null);
+  const [paused, setPaused] = useState<Record<PauseScope, number | null>>({ youtube: null, web: null });
+  const [scope, setScope] = useState<PauseScope>('youtube');
   const [choice, setChoice] = useState('30');
   const [busy, setBusy] = useState(false);
 
@@ -63,8 +68,8 @@ function PauseControl() {
     const load = async () => {
       if (document.hidden) return;
       try {
-        const policy = await api.getPolicy();
-        if (!cancelled) setPausedUntil(policy.pausedUntil);
+        const [policy, { web }] = await Promise.all([api.getPolicy(), api.getWeb()]);
+        if (!cancelled) setPaused({ youtube: policy.pausedUntil, web: web.pausedUntil });
       } catch {
         /* transient — keep last known state */
       }
@@ -77,42 +82,44 @@ function PauseControl() {
     };
   }, []);
 
-  const active = pausedUntil !== null && pausedUntil > Date.now();
+  const isOn = (until: number | null) => until !== null && until > Date.now();
+  // The wider pause is the one worth showing: it covers YouTube too.
+  const active: PauseScope | null = isOn(paused.web) ? 'web' : isOn(paused.youtube) ? 'youtube' : null;
 
   const pause = async () => {
     setBusy(true);
     try {
       const minutes = choice === 'eod' ? minutesUntilMidnight() : Number(choice);
-      const { pausedUntil } = await api.pause(minutes);
-      setPausedUntil(pausedUntil);
+      const { pausedUntil } = await (scope === 'web' ? api.pauseWeb(minutes) : api.pause(minutes));
+      setPaused((p) => ({ ...p, [scope]: pausedUntil }));
     } finally {
       setBusy(false);
     }
   };
 
-  const resume = async () => {
+  const resume = async (which: PauseScope) => {
     setBusy(true);
     try {
-      await api.resume();
-      setPausedUntil(null);
+      await (which === 'web' ? api.resumeWeb() : api.resume());
+      setPaused((p) => ({ ...p, [which]: null }));
     } finally {
       setBusy(false);
     }
   };
 
   if (active) {
-    const until = new Date(pausedUntil!).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    const until = new Date(paused[active]!).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
     return (
       <Group gap="xs">
         <Badge color="red" size="lg" variant="light" leftSection={<IconPlayerPause size={13} />}>
-          Paused until {until}
+          {active === 'web' ? 'All sites' : 'YouTube'} paused until {until}
         </Badge>
         <Button
           size="xs"
           color="red"
           loading={busy}
           leftSection={<IconPlayerPlay size={14} />}
-          onClick={() => void resume()}
+          onClick={() => void resume(active)}
         >
           Resume
         </Button>
@@ -124,7 +131,19 @@ function PauseControl() {
     <Group gap="xs" wrap="nowrap">
       <Select
         size="xs"
-        w={130}
+        w={110}
+        data={[
+          { label: 'YouTube', value: 'youtube' },
+          { label: 'All sites', value: 'web' },
+        ]}
+        value={scope}
+        onChange={(v) => v && setScope(v as PauseScope)}
+        allowDeselect={false}
+        aria-label="What to pause"
+      />
+      <Select
+        size="xs"
+        w={120}
         data={PAUSE_CHOICES}
         value={choice}
         onChange={(v) => v && setChoice(v)}
@@ -139,7 +158,7 @@ function PauseControl() {
         leftSection={<IconPlayerPause size={14} />}
         onClick={() => void pause()}
       >
-        Pause YouTube
+        Pause
       </Button>
     </Group>
   );
@@ -147,6 +166,7 @@ function PauseControl() {
 
 const TABS = [
   { value: 'criteria', label: 'Rules', icon: IconSparkles },
+  { value: 'web', label: 'Websites', icon: IconWorld },
   { value: 'time', label: 'Time', icon: IconHourglassHigh },
   { value: 'review', label: 'Review', icon: IconClipboardCheck },
   { value: 'overrides', label: 'Pinned', icon: IconPin },
@@ -224,7 +244,7 @@ export default function App() {
                   SaveKidsFromBrainRot
                 </Title>
                 <Text size="xs" c="dimmed" lh={1.2}>
-                  AI parental controls for YouTube
+                  AI parental controls
                 </Text>
               </Box>
             </Group>
@@ -268,6 +288,7 @@ export default function App() {
           </Tabs>
 
           {tab === 'criteria' && <CriteriaPage />}
+          {tab === 'web' && <WebPage />}
           {tab === 'time' && <TimePage />}
           {tab === 'review' && <ReviewPage onChanged={() => setReviewCount((c) => Math.max(0, c - 1))} />}
           {tab === 'overrides' && <OverridesPage />}

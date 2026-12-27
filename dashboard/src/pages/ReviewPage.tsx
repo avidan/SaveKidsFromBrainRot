@@ -24,6 +24,7 @@ const SOURCE_LABEL: Record<ReviewItem['source'], { label: string; color: string 
 };
 
 function targetUrl(item: ReviewItem): string {
+  if (item.kind === 'site') return `https://${item.targetId}`;
   return item.kind === 'video'
     ? `https://www.youtube.com/watch?v=${item.targetId}`
     : `https://www.youtube.com/${item.targetId.startsWith('@') ? item.targetId : `channel/${item.targetId}`}`;
@@ -77,7 +78,7 @@ export default function ReviewPage({ onChanged }: { onChanged: () => void }) {
         <div>
           <Title order={4}>Review queue</Title>
           <Text size="sm" c="dimmed">
-            Things the AI wasn't sure about, videos it blocked, and requests from your kid.
+            Things the AI wasn't sure about, videos it blocked, and videos or sites your kid asked for.
             Allow or block pins your decision permanently.
           </Text>
         </div>
@@ -95,6 +96,7 @@ export default function ReviewPage({ onChanged }: { onChanged: () => void }) {
               { value: 'all', label: 'All types' },
               { value: 'video', label: 'Videos' },
               { value: 'channel', label: 'Channels' },
+              { value: 'site', label: 'Websites' },
             ]}
             value={kind}
             onChange={(v) => v && setKind(v)}
@@ -167,7 +169,7 @@ export default function ReviewPage({ onChanged }: { onChanged: () => void }) {
                   </Badge>
                 </Group>
                 <Text size="xs" c="dimmed">
-                  {item.kind} · {item.reason} · {new Date(item.createdAt).toLocaleString()}
+                  {item.kind === 'site' ? 'website' : item.kind} · {item.reason} · {new Date(item.createdAt).toLocaleString()}
                 </Text>
                 <Group gap="xs" mt={4}>
                   <Button size="compact-sm" color="teal" onClick={() => void resolve(item.id, 'allow')}>

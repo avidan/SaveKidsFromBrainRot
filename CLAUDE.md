@@ -1,7 +1,8 @@
 # SaveKidsFromBrainRot — agent context
 
-AI-native YouTube parental controls. Parents write **plain-language criteria**;
-Claude judges every channel and video a kid encounters against them. Everything
+AI-native parental controls for YouTube and, optionally, every other website.
+Parents write **plain-language criteria**; Claude judges every channel, video and
+site a kid encounters against them. Everything
 is administered remotely from a web dashboard. Self-hosted per family on
 Cloudflare's free tier; each family brings their own Anthropic API key.
 
@@ -78,6 +79,46 @@ all import it; change shapes there first.
   local verdict caches on next sync. Bump it when verdict-relevant things
   change (criteria, overrides); do NOT bump for pause or mode flips.
 
+## Website controls (everything outside YouTube)
+
+- **Off by default, and inert when off.** `webActive()` gates every entry
+  point; an upgrade changes nothing on a kid's machine until a parent opts in.
+- `shared/web.ts` holds all the rules as pure functions (site keys, pins,
+  SafeSearch, downtime, limits, `decideWeb`), used by server and extension.
+  Order in `decideWeb`: pause → block-today → downtime → daily total → site
+  limit → parent pin → AI. Downtime, limits, pause and SafeSearch work with the
+  AI filter off.
+- **Modes**: `monitor` (opens everything, judges in the background), `block`
+  (holds a new site until it's judged), `pinned` (parent's list only, no AI).
+- **A verdict covers a site, not a page.** `siteKey()` = registrable domain,
+  except hosting platforms (`*.github.io`, `*.translate.goog`, …: every
+  subdomain is its own site), a few split giants (`docs.google.com`), and
+  `sites.google.com/view/<name>`. One AI call per site per
+  `verdictTtlDays`, family-wide, capped by `maxNewChecksPerDay`.
+- **Privacy floor**: the device sends the site key only. The Worker fetches the
+  site's public front page itself (`backend/src/site.ts`) as evidence; page
+  addresses and page content never leave the device. Front-page text is
+  untrusted input to the prompt, and the rubric says so.
+- **Separate from YouTube on purpose**: own rules text, own table
+  (`web_policies`, NOT `settings_json`, which YouTube-page saves overwrite
+  whole), own cache version (`rulesUpdatedAt`, NOT `policies.updated_at`). A
+  parent can switch YouTube off in its criteria without closing the web.
+- **How a page is held** (`extension/src/web.ts`): background navigation events
+  point the tab at `gate.html`. No host permissions and no content script, so
+  no new permission prompt: `webNavigation` shares the "browsing history"
+  warning `tabs` already has, `idle` has none. `notifications` WOULD add one,
+  which is why warnings are a badge plus a small `notice.html` window.
+- Non-answers (AI down, budget used up) are never cached; the gate says it
+  couldn't check, and backs off 5 minutes between automatic retries.
+- The browsing clock ticks every 30s (`skfbr-web-tick`, exists only while a
+  control is on) and counts the focused tab, or an audible one; idle, other
+  apps and sleep are free. The same tick re-checks open tabs and syncs policy
+  about every minute.
+- **Known gaps**: other browsers and apps; iframes on allowed sites (YouTube
+  embeds are still filtered); a POST to a never-seen site is replayed as a GET
+  after the check; a page can answer a forced close with a "Leave site?"
+  dialog. Safari doesn't get any of this (tab addresses are hidden there).
+
 ## Extension internals (`extension/src/`)
 
 - `ext.ts` — ALL WebExtension API access goes through `ext` (Safari's
@@ -131,9 +172,10 @@ all import it; change shapes there first.
 
 - `index.ts` — routes (device `/policy` `/evaluate/*` `/events` `/pair`;
   dashboard `/dashboard/*`; REST `/api/v1/*` via API keys; MCP at `/mcp`
-  (Bearer) and `/mcp/:key` (claude.ai connectors)). `service.ts` is the shared
+  (Bearer) and `/mcp/:key` (claude.ai connectors)). `web.ts` owns website
+  controls. `service.ts` is the shared
   family-ops layer for REST+MCP — add new programmatic features there, not
-  inline. `mcp.ts` is a hand-rolled Streamable-HTTP JSON-RPC server (11 tools).
+  inline. `mcp.ts` is a hand-rolled Streamable-HTTP JSON-RPC server (16 tools).
 - **Signups auto-lock after the first family** (each account spends the
   operator's Anthropic key); multi-family is opt-in via `OPEN_SIGNUPS` secret.
 - **Auth hardening**: parent session tokens are stored SHA-256-hashed (raw
@@ -167,12 +209,15 @@ all import it; change shapes there first.
   self-applies `schema.sql` on first request when the `families` table is
   missing (middleware in `index.ts`; schema imported as text via the
   `[[rules]]` Text entry) — so keep `schema.sql` splittable on `;` with only
-  full-line `--` comments. The root-directory prompt in the button flow must
+  full-line `--` comments (a `;` inside a trailing comment broke every fresh
+  deploy once; `tests/bootstrap.test.ts` guards it). The root-directory prompt in the button flow must
   be answered `backend`.
 
 ## Build / verify / deploy
 
 ```bash
+# tests: npm test at the root (needs npm install in backend/ and extension/). Real Worker on
+#        in-memory SQLite + the real background script in a pretend Chrome; Claude is faked.
 # typecheck everything (backend, dashboard, extension each have `npm run typecheck`)
 # extension:  cd extension  && npm run build        (Chrome dist/)
 #             npm run build:safari                  (adds dist-safari/)

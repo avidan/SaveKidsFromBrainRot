@@ -5,12 +5,16 @@ import type {
   DeviceInfo,
   ExportBundle,
   Override,
+  OverrideKind,
   Policy,
   ReviewItem,
   ScreenTimeEntry,
   Settings,
   SiteVisitEntry,
   TestResponse,
+  WebDashboardResponse,
+  WebPolicy,
+  WebSettings,
 } from '../../shared/types';
 
 const BACKEND_KEY = 'skfbr.backendUrl';
@@ -86,8 +90,15 @@ export const api = {
     request<{ pausedUntil: number }>('/dashboard/pause', { method: 'POST', body: JSON.stringify({ minutes }) }),
   resume: () => request<{ pausedUntil: null }>('/dashboard/pause', { method: 'DELETE' }),
 
+  getWeb: () => request<WebDashboardResponse>('/dashboard/web'),
+  putWeb: (patch: Partial<WebSettings>) =>
+    request<WebPolicy>('/dashboard/web', { method: 'PUT', body: JSON.stringify(patch) }),
+  pauseWeb: (minutes: number) =>
+    request<{ pausedUntil: number }>('/dashboard/web/pause', { method: 'POST', body: JSON.stringify({ minutes }) }),
+  resumeWeb: () => request<{ pausedUntil: null }>('/dashboard/web/pause', { method: 'DELETE' }),
+
   getOverrides: () => request<{ overrides: Override[] }>('/dashboard/overrides'),
-  addOverride: (kind: 'channel' | 'video', targetId: string, decision: 'allow' | 'block', note?: string) =>
+  addOverride: (kind: OverrideKind, targetId: string, decision: 'allow' | 'block', note?: string) =>
     request<{ ok: true }>('/dashboard/overrides', {
       method: 'POST',
       body: JSON.stringify({ kind, targetId, decision, note }),

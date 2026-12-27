@@ -23,9 +23,9 @@ Developer console → **New item** → upload `skfbr-store.zip`.
 
 ## 3. Store listing tab
 
-- **Name:** `SaveKidsFromBrainRot — AI YouTube Filter for Kids`
+- **Name:** `SaveKidsFromBrainRot — AI Parental Controls for Kids`
 - **Summary** (short description):
-  > Parents write rules in plain language; AI checks every YouTube channel and video your kid opens against them.
+  > Parents write rules in plain language; AI checks the YouTube videos and websites your kid opens against them.
 - **Category:** Privacy & Security (alternative: Lifestyle)
 - **Language:** English
 - **Detailed description:**
@@ -49,6 +49,13 @@ HOW IT WORKS
   ("YouTube is on a break"), embedded players on other sites, and the
   mini-player are all covered. Fails closed: unvetted content stays hidden.
 
+EVERY OTHER WEBSITE, TOO (OPTIONAL)
+• Turn on the website filter and a new site waits a few seconds while AI
+  checks it against your website rules. Each site is checked once.
+• Watch-first mode shows what would be closed before you block anything.
+• Downtime hours, daily limits for all browsing or single sites, forced
+  SafeSearch, an only-sites-I-picked mode, and a pause button for everything.
+
 EVERYTHING IS REMOTE
 Criteria, review queue, allow/block overrides, time limits, pause, and the
 activity feed live in a web dashboard you host yourself — you never need the
@@ -71,15 +78,20 @@ free tier. The extension does nothing until you pair it with your own server.
 ## 4. Privacy tab
 
 - **Single purpose:** Parental controls for children's browsing: filters
-  YouTube content against parent-defined criteria and reports which sites the
-  device visits, enforced via the family's own self-hosted server.
+  YouTube content and websites against parent-defined rules and time limits, and
+  reports which sites the device visits, enforced via the family's own self-hosted server.
 - **Permission justifications:**
   - `storage` — caches the family policy and content verdicts locally; reads
     managed storage so schools/parents can pre-configure devices.
   - `alarms` — periodic policy re-sync with the family's server.
-  - `tabs` — records which sites the device visits (hostname + visit count
-    only, never full URLs or page content) for the parent's activity report —
-    a core parental-control function, sent only to the family's own server.
+  - `tabs` — records which sites the device visits (site name, visit count and,
+    with website controls on, time spent; never full URLs or page content) for
+    the parent's activity report, and closes tabs on sites the parent's rules
+    don't allow. Sent only to the family's own server.
+  - `webNavigation` — holds a page while its site is checked against the
+    parent's rules, before it loads. Shares the "browsing history" warning with
+    `tabs`, so existing installs are not asked again.
+  - `idle` — so time limits count only while someone is using the computer.
   - `host permission https://www.youtube.com/*` — the extension's core
     function: reading video/channel info on YouTube pages and hiding content
     that fails the family's rules.
@@ -87,7 +99,7 @@ free tier. The extension does nothing until you pair it with your own server.
     metadata used when evaluating a video.
 - **Remote code:** No.
 - **Data usage disclosures:** check **Web history** (videos watched/blocked;
-  hostnames of sites visited) and **User activity** (YouTube interactions) and
+  names of sites visited) and **User activity** (YouTube interactions) and
   **Website content** (video titles/channels). All are transmitted only to the
   family's own parent-operated server. Certify: data is not sold, not used for
   purposes unrelated to the single purpose, not used for creditworthiness.

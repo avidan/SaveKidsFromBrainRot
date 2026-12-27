@@ -6,6 +6,7 @@ import type {
   ActivityEvent,
   CriteriaMode,
   Override,
+  OverrideKind,
   Policy,
   ReviewItem,
   ScreenTimeEntry,
@@ -15,9 +16,11 @@ import type {
   Verdict,
 } from '../../shared/types';
 import { DEFAULT_SETTINGS } from '../../shared/types';
+import { parseSiteInput } from '../../shared/web';
 import { evaluateChannels, evaluateVideo } from './claude';
 import type { Env } from './env';
 import { activeMode, criteriaFor, effectiveMode } from './mode';
+import { WebSettingsError, checkSite, loadWeb, sitesReport as siteRows } from './web';
 import { fetchChannelMetaServer, fetchVideoMetaServer, parseYouTubeUrl } from './yt';
 
 function now(): number {
@@ -35,6 +38,7 @@ export async function getPolicy(env: Env, familyId: string): Promise<Policy> {
   )
     .bind(familyId)
     .all<{ kind: string; target_id: string; decision: string; note: string | null; created_at: number }>();
+  const web = await loadWeb(env, familyId);
   const parsed = row ? JSON.parse(row.settings_json) : {};
   const settings: Settings = {
     ...DEFAULT_SETTINGS,
@@ -57,6 +61,7 @@ export async function getPolicy(env: Env, familyId: string): Promise<Policy> {
     })),
     pausedUntil: row?.paused_until && row.paused_until > now() ? row.paused_until : null,
     updatedAt: row?.updated_at ?? 0,
+    web,
   };
 }
 
@@ -125,7 +130,7 @@ export async function resolveReview(
     .first<{ id: number; kind: string; target_id: string }>();
   if (!item) return false;
   if (action === 'allow' || action === 'block') {
-    await addOverride(env, familyId, item.kind as 'channel' | 'video', item.target_id, action, 'Decided from review');
+    await addOverride(env, familyId, item.kind as OverrideKind, item.target_id, action, 'Decided from review');
   }
   await env.DB.prepare("UPDATE review_items SET status = 'resolved' WHERE id = ?").bind(id).run();
   return true;
@@ -134,25 +139,40 @@ export async function resolveReview(
 export async function addOverride(
   env: Env,
   familyId: string,
-  kind: 'channel' | 'video',
+  kind: OverrideKind,
   targetId: string,
   decision: 'allow' | 'block',
   note?: string,
 ): Promise<void> {
+  if (kind === 'site') {
+    const site = parseSiteInput(targetId);
+    if (!site) throw new WebSettingsError(`"${targetId}" is not a website address`);
+    targetId = site;
+  }
   await env.DB.prepare(
     `INSERT INTO overrides (family_id, kind, target_id, decision, note, created_at) VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT (family_id, kind, target_id) DO UPDATE SET decision = excluded.decision, note = excluded.note, created_at = excluded.created_at`,
   )
     .bind(familyId, kind, targetId, decision, note ?? null, now())
     .run();
-  await env.DB.prepare('UPDATE policies SET updated_at = ? WHERE family_id = ?').bind(now(), familyId).run();
+  // A decision made anywhere settles the open question about it. (Site pins are
+  // read live on the device, so they don't need the YouTube cache flush.)
+  if (kind === 'site') {
+    await env.DB.prepare(
+      "UPDATE review_items SET status = 'resolved' WHERE family_id = ? AND kind = 'site' AND target_id = ?",
+    )
+      .bind(familyId, targetId)
+      .run();
+  } else {
+    await env.DB.prepare('UPDATE policies SET updated_at = ? WHERE family_id = ?').bind(now(), familyId).run();
+  }
 }
 
 export async function listActivity(env: Env, familyId: string, limit = 100): Promise<ActivityEvent[]> {
   const rows = await env.DB.prepare(
     `SELECT e.id, d.name AS device_name, e.type, e.target_kind, e.target_id, e.title, e.detail_json, e.created_at
      FROM events e JOIN devices d ON d.id = e.device_id
-     WHERE e.family_id = ? ORDER BY e.created_at DESC LIMIT ?`,
+     WHERE e.family_id = ? AND e.type != 'site_time' ORDER BY e.created_at DESC LIMIT ?`,
   )
     .bind(familyId, Math.min(limit, 500))
     .all<{ id: number; device_name: string; type: string; target_kind: string | null; target_id: string | null; title: string | null; detail_json: string | null; created_at: number }>();
@@ -198,29 +218,10 @@ export async function screenTimeToday(env: Env, familyId: string): Promise<Scree
   return Object.entries(byDevice).map(([deviceName, secondsToday]) => ({ deviceName, secondsToday }));
 }
 
-/**
- * Sites visited over the last N days, aggregated per hostname from the
- * extension's batched site_visit events (hostname-only by design).
- */
+/** Sites over the last N days: visits, time spent, and the current call on each. */
 export async function sitesReport(env: Env, familyId: string, days: number): Promise<SiteVisitEntry[]> {
-  const since = Date.now() - Math.max(1, Math.min(90, days)) * 24 * 60 * 60 * 1000;
-  const rows = await env.DB.prepare(
-    `SELECT e.target_id AS host,
-            SUM(COALESCE(json_extract(e.detail_json, '$.count'), 1)) AS visits,
-            MAX(e.created_at) AS last_at,
-            GROUP_CONCAT(DISTINCT d.name) AS device_names
-     FROM events e JOIN devices d ON d.id = e.device_id
-     WHERE e.family_id = ? AND e.type = 'site_visit' AND e.created_at >= ?
-     GROUP BY e.target_id ORDER BY visits DESC LIMIT 200`,
-  )
-    .bind(familyId, since)
-    .all<{ host: string; visits: number; last_at: number; device_names: string }>();
-  return rows.results.map((r) => ({
-    host: r.host,
-    visits: Number(r.visits),
-    lastAt: r.last_at,
-    deviceNames: r.device_names ?? '',
-  }));
+  const { overrides } = await getPolicy(env, familyId);
+  return siteRows(env, familyId, days, overrides);
 }
 
 export async function listDevices(env: Env, familyId: string) {
@@ -243,9 +244,28 @@ function overrideVerdict(o: Override, fallbackReason: string): Verdict {
   };
 }
 
-export async function testUrl(env: Env, familyId: string, url: string): Promise<TestResponse | { error: string }> {
+/** How the current website rules judge an address (pin, then cache, then AI). */
+export async function testSite(
+  env: Env,
+  familyId: string,
+  url: string,
+  takeCheck: (limit: number) => Promise<boolean>,
+): Promise<TestResponse | { error: string }> {
+  if (!parseSiteInput(url)) return { error: 'Not a recognizable YouTube link or website address' };
+  const policy = await getPolicy(env, familyId);
+  const check = await checkSite(env, familyId, { ...policy, web: policy.web! }, url.trim(), takeCheck);
+  if (!check) return { error: 'Not a recognizable YouTube link or website address' };
+  return { kind: 'site', extracted: { site: check.site, title: check.site }, verdict: check.verdict };
+}
+
+export async function testUrl(
+  env: Env,
+  familyId: string,
+  url: string,
+  takeCheck: (limit: number) => Promise<boolean>,
+): Promise<TestResponse | { error: string }> {
   const parsed = parseYouTubeUrl(url ?? '');
-  if (!parsed) return { error: 'Not a recognizable YouTube video or channel URL' };
+  if (!parsed) return testSite(env, familyId, url ?? '', takeCheck);
   const policy = await getPolicy(env, familyId);
   const mode = effectiveMode(policy);
   const criteria = criteriaFor(policy, mode);

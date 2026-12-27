@@ -17,6 +17,8 @@ import type {
 import { fetchVideoData } from './metadata';
 import { ext } from './ext';
 import { activeMode, localDate } from '../../shared/schedule';
+import { dailyWebLimitMinutes, type WebUsage } from '../../shared/web';
+import { checkForGate, onPolicy, startWebControls } from './web';
 
 interface Config {
   backendUrl: string;
@@ -155,6 +157,12 @@ ext.tabs?.onRemoved?.addListener((tabId) => {
 // ---------- policy sync ----------
 
 async function syncPolicy(): Promise<Policy | null> {
+  const policy = await fetchPolicy();
+  await onPolicy(policy).catch(() => undefined);
+  return policy;
+}
+
+async function fetchPolicy(): Promise<Policy | null> {
   try {
     const policy = await api<Policy>('/policy');
     const previous = await get<Policy>('policy');
@@ -180,7 +188,7 @@ async function syncPolicy(): Promise<Policy | null> {
       // counter across the wipe: a transient 401 on a managed Mac re-pairs
       // itself within an alarm cycle, and without this the kid would be handed
       // a fresh daily allowance every time that happens.
-      const keep = await ext.storage.local.get(['usage', 'lastBeat']);
+      const keep = await ext.storage.local.get(['usage', 'lastBeat', 'webUsage']);
       await ext.storage.local.clear();
       if (Object.keys(keep).length) await ext.storage.local.set(keep);
       return null;
@@ -433,6 +441,14 @@ async function heartbeat(playing: boolean): Promise<HeartbeatResponse> {
   return { remainingSeconds, pausedUntil, activeMode: activeMode_, distractions, quietFiltering, timeWarningMinutes, blockAt };
 }
 
+async function webRemaining(policy: Policy): Promise<number | null> {
+  const limit = dailyWebLimitMinutes(policy, Date.now());
+  if (limit === null) return null;
+  const usage = await get<WebUsage>('webUsage');
+  const used = usage?.date === localDate(policy.settings.schedule.timezone) ? usage.total : 0;
+  return Math.max(0, limit * 60 - used);
+}
+
 // ---------- pairing ----------
 
 async function pair(backendUrl: string, code: string, deviceName: string): Promise<PairResult> {
@@ -454,6 +470,8 @@ async function pair(backendUrl: string, code: string, deviceName: string): Promi
   }
 }
 
+startWebControls({ get, set, api, postEvents, syncPolicy });
+
 // ---------- message router ----------
 
 ext.runtime.onMessage.addListener((message: BgRequest, _sender, sendResponse) => {
@@ -469,6 +487,7 @@ ext.runtime.onMessage.addListener((message: BgRequest, _sender, sendResponse) =>
           deviceName: config?.deviceName ?? null,
           policy,
           remainingSeconds: hb.remainingSeconds,
+          webRemainingSeconds: policy ? await webRemaining(policy) : null,
         };
         sendResponse(state);
         break;
@@ -499,6 +518,9 @@ ext.runtime.onMessage.addListener((message: BgRequest, _sender, sendResponse) =>
           { type: 'watched', targetKind: 'video', targetId: message.videoId, title: message.title },
         ]);
         sendResponse({ ok: true });
+        break;
+      case 'CHECK_SITE':
+        sendResponse(await checkForGate(message.url, message.resync ?? false));
         break;
       case 'SYNC_POLICY':
         await syncPolicy();

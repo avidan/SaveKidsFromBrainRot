@@ -6,7 +6,7 @@ const SAFARI = process.argv.includes('--safari');
 mkdirSync('dist', { recursive: true });
 
 await esbuild.build({
-  entryPoints: ['src/background.ts', 'src/content.ts', 'src/popup.ts', 'src/options.ts'],
+  entryPoints: ['background', 'content', 'popup', 'options', 'gate', 'notice'].map((n) => `src/${n}.ts`),
   outdir: 'dist',
   bundle: true,
   format: 'iife',
@@ -28,6 +28,10 @@ if (SAFARI) {
   // Chrome-only concepts.
   delete manifest.key; // pins the Chrome extension id; meaningless to Safari
   delete manifest.storage; // managed-storage schema (no managed storage on iOS)
+
+  // Website controls are Chrome-only (Safari hides tab addresses without
+  // per-site grants), so don't ask for what they need.
+  manifest.permissions = manifest.permissions.filter((p) => p !== 'webNavigation' && p !== 'idle');
 
   // Safari runs our background as a (non-persistent) page, which is the most
   // compatible choice across Safari/iPadOS versions.

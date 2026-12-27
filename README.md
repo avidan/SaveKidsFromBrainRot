@@ -1,6 +1,6 @@
 # 🛡️ SaveKidsFromBrainRot
 
-AI-native YouTube parental controls. Instead of hand-curating whitelists, parents write
+AI-native parental controls for YouTube and the rest of the web. Instead of hand-curating whitelists, parents write
 **criteria in plain language** — "educational and calm content for a 7-year-old; no brainrot,
 no rage gaming, no prank channels" — and Claude judges every channel and every video your kid
 encounters against those rules. Administration happens from a **web dashboard**, so you never
@@ -40,6 +40,11 @@ Full walkthrough (including the kid's-computer side) in [SETUP.md](./SETUP.md).
 - **Parent overrides win.** Anything you pin (allow or block) is never re-judged. The AI's
   "unsure" verdicts, its blocks, and your kid's "ask my grown-up" requests all land in a
   one-click review queue.
+- **Every other website, too (optional).** Turn on the website filter and a new site waits a few
+  seconds while Claude judges it against your website rules; each site is checked once and
+  remembered. Start in **Watch first** to see what it would close. Alongside it: downtime hours,
+  daily limits for all browsing or single sites, forced SafeSearch, an only-sites-I-picked mode,
+  and a pause button for everything.
 - **Everything is remote.** Criteria, review queue, overrides, per-device time limits, and an
   activity feed live in the web dashboard. The Anthropic API key stays server-side.
 
@@ -50,7 +55,8 @@ Full walkthrough (including the kid's-computer side) in [SETUP.md](./SETUP.md).
 | `backend/` | Cloudflare Worker (Hono + D1): device/parent APIs, verdict engine, Claude calls |
 | `extension/` | Chrome extension (MV3, TypeScript): enforcement on the kid's laptop |
 | `dashboard/` | Parent web dashboard (React + Vite) |
-| `shared/` | Types shared by all three |
+| `shared/` | Types and website rules shared by all three |
+| `tests/` | `npm test`: the Worker and the extension's background script, end to end, offline |
 
 ## Setup
 
@@ -110,9 +116,13 @@ restores them (replacing what's there and re-judging all content).
   are cached aggressively and kids rewatch a lot), but a cap is good hygiene.
 - Editing your criteria clears all AI verdicts so content is re-judged against the new rules.
   Pinned overrides survive.
-- The extension protects YouTube in Chrome. It does not stop a determined kid from disabling
-  the extension — pair it with Chrome's own supervision (Family Link) or OS-level controls
-  if that's a concern.
+- The extension works in Chrome only. Another browser, another app or another device isn't
+  covered, so block other browsers with Screen Time or your MDM, and consider a filtering DNS
+  service underneath.
+- A kid can remove an extension that was installed by hand, and it doesn't run in incognito or
+  guest windows. The Mac setup profile locks all three.
+- A site gets one verdict for all its pages. Sites full of other people's posts are usually
+  better pinned one way or the other than left to the AI.
 
 ## Development
 

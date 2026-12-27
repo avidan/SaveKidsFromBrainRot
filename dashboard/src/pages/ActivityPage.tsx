@@ -2,6 +2,7 @@ import {
   Alert,
   Anchor,
   Badge,
+  Button,
   Card,
   Group,
   Select,
@@ -31,12 +32,16 @@ const TYPE_META: Record<ActivityEvent['type'], { label: string; color: string; i
   request_access: { label: 'Asked for', color: 'blue', icon: IconHandStop },
   time_used: { label: 'Screen time', color: 'gray', icon: IconClock },
   site_visit: { label: 'Visited site', color: 'grape', icon: IconWorld },
+  site_time: { label: 'Site time', color: 'gray', icon: IconClock },
 };
 
 function fmtMinutes(seconds: number): string {
   const m = Math.round(seconds / 60);
   return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`;
 }
+
+const DECISION_LABEL = { allow: 'Allowed', block: 'Blocked', unsure: 'Unsure' } as const;
+const DECISION_COLOR = { allow: 'teal', block: 'red', unsure: 'yellow' } as const;
 
 export default function ActivityPage() {
   const [events, setEvents] = useState<ActivityEvent[]>([]);
@@ -49,6 +54,16 @@ export default function ActivityPage() {
 
   const [sites, setSites] = useState<SiteVisitEntry[]>([]);
   const [sitesDays, setSitesDays] = useState('7');
+
+  // Show the parent's call at once; the next poll confirms it from the server.
+  const pinSite = async (host: string, decision: 'allow' | 'block') => {
+    try {
+      await api.addOverride('site', host, decision, 'Decided from Activity');
+      setSites((prev) => prev.map((s) => (s.host === host ? { ...s, decision, reason: 'Set by parent', pinned: true } : s)));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not save that decision');
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -222,7 +237,9 @@ export default function ActivityPage() {
                       size="sm"
                       fw={500}
                       href={
-                        e.targetKind === 'video'
+                        e.targetKind === 'site'
+                          ? `https://${e.targetId}`
+                          : e.targetKind === 'video'
                           ? `https://www.youtube.com/watch?v=${e.targetId}`
                           : `https://www.youtube.com/${e.targetId}`
                       }
@@ -254,7 +271,8 @@ export default function ActivityPage() {
             <Title order={4}>Sites visited</Title>
             <Text size="sm" c="dimmed">
               Every website the devices browse, counted by visit — not just YouTube. Devices
-              running extension 0.3.0+ report these; hostnames only, never full page addresses.
+              running extension 0.3.0+ report these; site names only, never full page addresses.
+              The verdict is what your website rules say, whether or not blocking is on.
             </Text>
           </div>
           <Select
@@ -280,8 +298,11 @@ export default function ActivityPage() {
               <Table.Tr>
                 <Table.Th>Site</Table.Th>
                 <Table.Th>Visits</Table.Th>
+                <Table.Th>Time</Table.Th>
+                <Table.Th>Verdict</Table.Th>
                 <Table.Th>Devices</Table.Th>
                 <Table.Th>Last visited</Table.Th>
+                <Table.Th />
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
@@ -296,6 +317,25 @@ export default function ActivityPage() {
                     <Text size="sm">{s.visits}</Text>
                   </Table.Td>
                   <Table.Td>
+                    <Text size="sm">{s.seconds > 0 ? fmtMinutes(s.seconds) : '—'}</Text>
+                  </Table.Td>
+                  <Table.Td>
+                    {s.decision ? (
+                      <Badge
+                        size="sm"
+                        variant={s.pinned ? 'filled' : 'light'}
+                        color={DECISION_COLOR[s.decision]}
+                        title={s.reason}
+                      >
+                        {DECISION_LABEL[s.decision]}
+                      </Badge>
+                    ) : (
+                      <Text size="sm" c="dimmed">
+                        —
+                      </Text>
+                    )}
+                  </Table.Td>
+                  <Table.Td>
                     <Text size="sm" c="dimmed">
                       {s.deviceNames.split(',').join(', ')}
                     </Text>
@@ -304,6 +344,25 @@ export default function ActivityPage() {
                     <Text size="sm" c="dimmed">
                       {new Date(s.lastAt).toLocaleString()}
                     </Text>
+                  </Table.Td>
+                  <Table.Td>
+                    <Group gap={4} wrap="nowrap" justify="flex-end">
+                      {!(s.pinned && s.decision === 'allow') && (
+                        <Button
+                          size="compact-xs"
+                          variant="light"
+                          color="teal"
+                          onClick={() => void pinSite(s.host, 'allow')}
+                        >
+                          Allow
+                        </Button>
+                      )}
+                      {!(s.pinned && s.decision === 'block') && (
+                        <Button size="compact-xs" variant="light" color="red" onClick={() => void pinSite(s.host, 'block')}>
+                          Block
+                        </Button>
+                      )}
+                    </Group>
                   </Table.Td>
                 </Table.Tr>
               ))}

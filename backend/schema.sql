@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS api_keys (
   id TEXT PRIMARY KEY,
   family_id TEXT NOT NULL,
   name TEXT NOT NULL,
-  key_hash TEXT UNIQUE NOT NULL,   -- sha256 of the raw key; raw key shown once
+  key_hash TEXT UNIQUE NOT NULL,   -- sha256 of the raw key, which is shown once
   created_at INTEGER NOT NULL,
   last_used_at INTEGER,
   revoked INTEGER NOT NULL DEFAULT 0
@@ -80,7 +80,7 @@ CREATE TABLE IF NOT EXISTS policies (
 
 CREATE TABLE IF NOT EXISTS overrides (
   family_id TEXT NOT NULL,
-  kind TEXT NOT NULL,          -- 'channel' | 'video'
+  kind TEXT NOT NULL,          -- 'channel' | 'video' | 'site'
   target_id TEXT NOT NULL,
   decision TEXT NOT NULL,      -- 'allow' | 'block'
   note TEXT,
@@ -119,7 +119,7 @@ CREATE TABLE IF NOT EXISTS video_verdicts (
 CREATE TABLE IF NOT EXISTS review_items (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   family_id TEXT NOT NULL,
-  kind TEXT NOT NULL,          -- 'channel' | 'video'
+  kind TEXT NOT NULL,          -- 'channel' | 'video' | 'site'
   target_id TEXT NOT NULL,
   title TEXT NOT NULL DEFAULT '',
   reason TEXT NOT NULL DEFAULT '',
@@ -141,6 +141,28 @@ CREATE TABLE IF NOT EXISTS events (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_events_family_time ON events (family_id, created_at DESC);
+
+-- Website controls. Kept apart from policies.settings_json so saves from the
+-- YouTube pages can never overwrite them. Also created on demand by
+-- ensureWebTables() in web.ts for databases older than this section.
+CREATE TABLE IF NOT EXISTS web_policies (
+  family_id TEXT PRIMARY KEY,
+  settings_json TEXT NOT NULL DEFAULT '{}',
+  paused_until INTEGER,                        -- epoch ms: every website closed until then
+  rules_updated_at INTEGER NOT NULL DEFAULT 0  -- bumps when the website rules text changes
+);
+
+-- AI verdicts per website. A pure cache, cleared when the website rules change.
+CREATE TABLE IF NOT EXISTS site_verdicts (
+  family_id TEXT NOT NULL,
+  site TEXT NOT NULL,          -- site key, see shared/web.ts
+  decision TEXT NOT NULL,
+  confidence REAL NOT NULL,
+  reason TEXT NOT NULL,
+  category TEXT NOT NULL,
+  evaluated_at INTEGER NOT NULL,
+  PRIMARY KEY (family_id, site)
+);
 
 -- Fixed-window rate-limit counters for brute-force-sensitive endpoints.
 CREATE TABLE IF NOT EXISTS rate_limits (
